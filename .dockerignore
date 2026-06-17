@@ -1,0 +1,9 @@
+# Не тащим в образ лишнее (и не перетираем jar'ы, скачанные в Dockerfile)
+.venv/
+venv/
+**/__pycache__/
+*.pyc
+.git/
+jars/*.jar
+logs/
+*.env

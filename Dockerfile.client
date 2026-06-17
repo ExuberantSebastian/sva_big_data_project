@@ -1,0 +1,16 @@
+# Лёгкий образ для генератора и consumer'а: только Python + kafka-python.
+# Им не нужны ни Java, ни PyFlink, ни JAR-коннекторы — поэтому образ в разы
+# меньше основного (Dockerfile) и почти не нагружает систему.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1
+WORKDIR /opt/project
+
+COPY requirements-client.txt .
+RUN pip install --no-cache-dir -r requirements-client.txt
+
+# Код проекта (config.py, generator/, scripts/). Тяжёлое исключено в .dockerignore.
+COPY . .
+
+# Команда переопределяется per-service в docker-compose
+CMD ["python", "generator/iot_generator.py"]

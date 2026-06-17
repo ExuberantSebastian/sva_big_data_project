@@ -3,3 +3,15 @@
 *.DS_Store
 *.zip
 logs/
+
+# Python venv
+.venv/
+venv/
+*.pyc
+
+# Flink JAR-коннекторы (тяжёлые, скачиваются отдельно по jars/README.md)
+jars/*.jar
+
+# Локальные данные Postgres/Kafka, если монтируются в репозиторий
+pgdata/
+kafka-data/

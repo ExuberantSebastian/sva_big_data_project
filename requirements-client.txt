@@ -1,0 +1,2 @@
+# Зависимости лёгких клиентов (генератор и consumer) — без PyFlink/Java.
+kafka-python==2.0.2

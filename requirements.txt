@@ -1,0 +1,6 @@
+# Версии подобраны под Apache Flink 1.20 (PyFlink).
+# PyFlink 1.20 официально поддерживает Python 3.8 - 3.11.
+# На Python 3.12+ создайте отдельное venv с Python 3.11.
+apache-flink==1.20.0
+kafka-python==2.0.2
+psycopg2-binary==2.9.9

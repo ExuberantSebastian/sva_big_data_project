@@ -1,0 +1,122 @@
+# Вариант 2: весь пайплайн в Docker. Запуск:
+#   docker compose up --build
+# Логи результата:
+#   docker compose logs -f consumer
+# Остановить (с удалением данных):
+#   docker compose down -v
+#
+# Сервисы:
+#   kafka       - брокер (KRaft, без ZooKeeper); хост-доступ на :29092
+#   kafka-init  - one-shot: создаёт топики iot_events / iot_result
+#   postgres    - справочник; ddl.sql/dml.sql применяются автоматически
+#   flink-job   - PyFlink-джоба (MiniCluster в контейнере), Web UI :8081
+#   generator   - генератор IoT-событий раз в секунду
+#   consumer    - печатает поминутные агрегаты из iot_result
+
+services:
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: iot_kafka
+    ports:
+      - "29092:29092"   # внешний listener для клиентов с хоста
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # Два listener'а: PLAINTEXT (внутри docker-сети) и EXTERNAL (с хоста)
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    container_name: iot_kafka_init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic iot_events  --partitions 1 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic iot_result --partitions 1 --replication-factor 1
+        echo "topics ready"
+    restart: "no"
+
+  postgres:
+    image: postgres:16
+    container_name: iot_postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: iot
+    volumes:
+      # ddl.sql -> dml.sql выполняются автоматически при первом старте (по алфавиту)
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d iot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  flink-job:
+    build: .
+    image: sva-iot-pyflink:latest
+    container_name: iot_flink_job
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "8081:8081"   # Flink Web UI
+    environment:
+      KAFKA_BROKER: kafka:9092
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: iot
+      PG_USER: postgres
+      PG_PASSWORD: postgres
+    command: ["python", "jobs/iot_pipeline.py"]
+
+  generator:
+    build:
+      context: .
+      dockerfile: Dockerfile.client   # лёгкий образ без PyFlink/Java
+    image: sva-iot-client:latest
+    container_name: iot_generator
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      flink-job:
+        condition: service_started
+    environment:
+      KAFKA_BROKER: kafka:9092
+    # Пауза, чтобы Flink-джоба успела подписаться (source = latest-offset)
+    command: ["sh", "-c", "sleep 30 && python generator/iot_generator.py"]
+
+  consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile.client   # тот же лёгкий образ
+    image: sva-iot-client:latest
+    container_name: iot_consumer
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BROKER: kafka:9092
+    command: ["python", "scripts/result_consumer.py"]
